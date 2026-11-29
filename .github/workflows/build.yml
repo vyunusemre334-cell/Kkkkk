@@ -1,79 +1,121 @@
-name: Build
+
+name: Build Tactical Arms
 
 on:
   push:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     strategy:
       fail-fast: false
       matrix:
-        mod: [fluidmotion, tacticalarms]
+        mod: [tacticalarms]
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '21'
+          cache: gradle
 
       - name: Set up Gradle 8.8
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.8
+          gradle-version: '8.8'
 
-      - name: Unzip source zip
+      - name: Extract source ZIP
+        shell: bash
         run: |
-          set -e
-          ZIP=$(find . -maxdepth 2 -type f -iname "*${{ matrix.mod }}*.zip" -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
-          if [ -z "$ZIP" ]; then echo "No zip matching '${{ matrix.mod }}' found in repo"; exit 1; fi
-          echo "Using $ZIP"
-          rm -rf work && mkdir work
+          set -euo pipefail
+
+          ZIP=$(find . -maxdepth 3 -type f \
+            -iname "*${{ matrix.mod }}*.zip" \
+            -print | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Tactical Arms source ZIP not found!"
+            exit 1
+          fi
+
+          echo "Using source: $ZIP"
+
+          rm -rf work
+          mkdir -p work
+
           unzip -q "$ZIP" -d work
+
           rm -rf work/__MACOSX
-          if [ "$(find work -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] && [ -d "$(find work -mindepth 1 -maxdepth 1)" ]; then
-            DIR=$(find work -mindepth 1 -maxdepth 1)
-            shopt -s dotglob
+
+          shopt -s dotglob nullglob
+
+          ITEMS=(work/*)
+
+          if [ "${#ITEMS[@]}" -eq 1 ] && [ -d "${ITEMS[0]}" ]; then
+            DIR="${ITEMS[0]}"
             mv "$DIR"/* work/
             rmdir "$DIR"
           fi
-          ls -la work
 
-      - name: Generate Gradle project (only if the zip has none)
+          echo "Source extracted successfully."
+          find work -maxdepth 3 -type f | head -100
+
+      - name: Generate Fabric Gradle project
         working-directory: work
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           if [ -f build.gradle ] || [ -f build.gradle.kts ]; then
-            echo "Zip already contains Gradle files, skipping."
+            echo "Existing Gradle project detected."
             exit 0
           fi
 
-          mkdir -p src/main/java src/main/resources
+          if [ ! -d com ]; then
+            echo "ERROR: Java source folder 'com' not found."
+            exit 1
+          fi
+
+          mkdir -p src/main/java
+          mkdir -p src/main/resources
+
           mv com src/main/java/
+
           for f in assets data fabric.mod.json *.mixins.json; do
-            [ -e "$f" ] && mv "$f" src/main/resources/
+            if [ -e "$f" ]; then
+              mv "$f" src/main/resources/
+            fi
           done
-          rm -rf META-INF
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
               repositories {
-                  maven { url = 'https://maven.fabricmc.net/' }
+                  maven {
+                      url = 'https://maven.fabricmc.net/'
+                  }
                   mavenCentral()
                   gradlePluginPortal()
               }
           }
+
           rootProject.name = 'tacticalarms'
           EOF
 
           cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2G
+          org.gradle.jvmargs=-Xmx3G
+          org.gradle.parallel=true
+          org.gradle.caching=true
+
           minecraft_version=1.20.6
           loader_version=0.15.11
           fabric_version=0.97.8+1.20.6
@@ -87,29 +129,76 @@ jobs:
 
           version = '1.5.2'
           group = 'com.tacticalarms'
-          base { archivesName = 'tacticalarms' }
+
+          base {
+              archivesName = 'tacticalarms'
+          }
+
+          repositories {
+              mavenCentral()
+              maven {
+                  url = 'https://maven.fabricmc.net/'
+              }
+          }
 
           dependencies {
               minecraft "com.mojang:minecraft:${project.minecraft_version}"
+
               mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+
               modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
               modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
           }
 
-          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+          processResources {
+              inputs.property 'version', project.version
+
+              filesMatching('fabric.mod.json') {
+                  expand 'version': project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 21
+              options.encoding = 'UTF-8'
+          }
 
           java {
               sourceCompatibility = JavaVersion.VERSION_21
               targetCompatibility = JavaVersion.VERSION_21
+
+              withSourcesJar()
           }
           EOF
 
-      - name: Build
-        working-directory: work
-        run: gradle build --no-daemon
+          echo "Fabric Gradle project generated."
 
-      - name: Upload jar
+      - name: Build mod
+        working-directory: work
+        run: |
+          gradle clean build --no-daemon
+
+      - name: Verify JAR
+        shell: bash
+        run: |
+          set -e
+
+          echo "Generated JAR files:"
+
+          find work/build/libs -maxdepth 1 -type f -name '*.jar'
+
+          if ! find work/build/libs -maxdepth 1 \
+            -type f -name '*.jar' ! -name '*-sources.jar' \
+            | grep -q .; then
+            echo "ERROR: No mod JAR generated!"
+            exit 1
+          fi
+
+      - name: Upload mod JAR
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.mod }}
+          name: Tactical-Arms-1.5.2
           path: work/build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 30
