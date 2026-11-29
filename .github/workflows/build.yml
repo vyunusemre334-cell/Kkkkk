@@ -11,48 +11,45 @@ permissions:
 
 jobs:
   build:
+    name: Build Tactical Arms 1.5.2
     runs-on: ubuntu-latest
 
-    strategy:
-      fail-fast: false
-      matrix:
-        mod: [tacticalarms]
-
     steps:
+      # Repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Java 21
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
 
+      # Gradle
       - name: Set up Gradle 8.8
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.8'
 
-      - name: Extract source ZIP
+      # Extract ZIP
+      - name: Extract Tactical Arms source
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP=$(find . -maxdepth 3 -type f \
-            -iname "*${{ matrix.mod }}*.zip" \
-            -print | head -n 1)
+            -iname '*tacticalarms*.zip' \
+            | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: Tactical Arms source ZIP not found!"
+            echo "ERROR: Tactical Arms ZIP not found!"
             exit 1
           fi
 
-          echo "Using source: $ZIP"
+          echo "Found: $ZIP"
 
-          rm -rf work
           mkdir -p work
-
           unzip -q "$ZIP" -d work
 
           rm -rf work/__MACOSX
@@ -67,24 +64,19 @@ jobs:
             rmdir "$DIR"
           fi
 
-          echo "Source extracted successfully."
-          find work -maxdepth 3 -type f | head -100
-
-      - name: Generate Fabric Gradle project
-        working-directory: work
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ -f build.gradle ] || [ -f build.gradle.kts ]; then
-            echo "Existing Gradle project detected."
-            exit 0
-          fi
-
-          if [ ! -d com ]; then
-            echo "ERROR: Java source folder 'com' not found."
+          if [ ! -d work/com ]; then
+            echo "ERROR: Java source folder missing!"
             exit 1
           fi
+
+          echo "ZIP extraction successful!"
+
+      # Generate Fabric project
+      - name: Generate Gradle project
+        shell: bash
+        working-directory: work
+        run: |
+          set -euo pipefail
 
           mkdir -p src/main/java
           mkdir -p src/main/resources
@@ -167,38 +159,45 @@ jobs:
           java {
               sourceCompatibility = JavaVersion.VERSION_21
               targetCompatibility = JavaVersion.VERSION_21
-
               withSourcesJar()
           }
           EOF
 
-          echo "Fabric Gradle project generated."
+          echo "Fabric project generated!"
 
-      - name: Build mod
+      # Build
+      - name: Compile and build JAR
         working-directory: work
-        run: |
-          gradle clean build --no-daemon
+        run: gradle clean build --no-daemon
 
-      - name: Verify JAR
+      # Verify
+      - name: Verify generated JAR
         shell: bash
         run: |
           set -e
 
-          echo "Generated JAR files:"
+          JAR=$(find work/build/libs \
+            -maxdepth 1 \
+            -type f \
+            -name '*.jar' \
+            ! -name '*-sources.jar' \
+            | head -n 1)
 
-          find work/build/libs -maxdepth 1 -type f -name '*.jar'
-
-          if ! find work/build/libs -maxdepth 1 \
-            -type f -name '*.jar' ! -name '*-sources.jar' \
-            | grep -q .; then
-            echo "ERROR: No mod JAR generated!"
+          if [ -z "$JAR" ]; then
+            echo "ERROR: JAR generation failed!"
             exit 1
           fi
 
-      - name: Upload mod JAR
+          echo "SUCCESS: $JAR"
+          ls -lh "$JAR"
+
+      # Upload
+      - name: Upload Tactical Arms JAR
         uses: actions/upload-artifact@v4
         with:
           name: Tactical-Arms-1.5.2
-          path: work/build/libs/*.jar
+          path: |
+            work/build/libs/*.jar
+            !work/build/libs/*-sources.jar
           if-no-files-found: error
           retention-days: 30
