@@ -1,249 +1,46 @@
-name: Build Tactical Arms
+name: Build Tactical Arms Mod
 
 on:
   push:
-  pull_request:
+    branches: ["main", "master"]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        mod: [tacticalarms]
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: ZIP varsa ac
+        run: |
+          if [ ! -f build.gradle ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            [ -n "$ZIP_FILE" ] && unzip -q "$ZIP_FILE" -d extracted_source
+          fi
+          GRADLE_FILE=$(find . -maxdepth 3 -name build.gradle -not -path "./.git/*" | head -n 1)
+          echo "PROJ=$(dirname "$GRADLE_FILE")" >> $GITHUB_ENV
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: 21
 
-      - name: Set up Gradle 8.8
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.8'
 
-      - name: Extract source ZIP
-        shell: bash
+      - name: Intermediary -> Yarn remap
+        working-directory: ${{ env.PROJ }}
         run: |
-          set -euo pipefail
-
-          ZIP=$(find . -maxdepth 3 -type f \
-            -iname "*${{ matrix.mod }}*.zip" \
-            -print | head -n 1)
-
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Tactical Arms source ZIP not found!"
-            exit 1
-          fi
-
-          echo "Using source: $ZIP"
-
-          rm -rf work
-          mkdir -p work
-
-          unzip -q "$ZIP" -d work
-
-          rm -rf work/__MACOSX
-
-          shopt -s dotglob nullglob
-
-          ITEMS=(work/*)
-
-          if [ "${#ITEMS[@]}" -eq 1 ] && [ -d "${ITEMS[0]}" ]; then
-            DIR="${ITEMS[0]}"
-            mv "$DIR"/* work/
-            rmdir "$DIR"
-          fi
-
-          echo "Source extracted successfully."
-          find work -maxdepth 3 -type f | head -100
-
-      - name: Generate Fabric Gradle project
-        working-directory: work
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ -f build.gradle ] || [ -f build.gradle.kts ]; then
-            echo "Existing Gradle project detected."
-            exit 0
-          fi
-
-          if [ ! -d com ]; then
-            echo "ERROR: Java source folder 'com' not found."
-            exit 1
-          fi
-
-          mkdir -p src/main/java
-          mkdir -p src/main/resources
-
-          mv com src/main/java/
-
-          for f in assets data fabric.mod.json *.mixins.json; do
-            if [ -e "$f" ]; then
-              mv "$f" src/main/resources/
-            fi
-          done
-
-          cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories {
-                  maven {
-                      url = 'https://maven.fabricmc.net/'
-                  }
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-
-          rootProject.name = 'tacticalarms'
-          EOF
-
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx3G
-          org.gradle.parallel=true
-          org.gradle.caching=true
-
-          minecraft_version=1.20.6
-          loader_version=0.16.0
-          yarn_mappings=1.20.6+build.3
-          fabric_version=0.97.8+1.20.6
-          EOF
-
-          cat > build.gradle <<'EOF'
-          plugins {
-              id 'fabric-loom' version '1.7.4'
-          }
-
-          version = '1.5.2'
-          group = 'com.tacticalarms'
-
-          base {
-              archivesName = 'tacticalarms'
-          }
-
-          repositories {
-              mavenCentral()
-              maven {
-                  url = 'https://maven.fabricmc.net/'
-              }
-          }
-
-          dependencies {
-              minecraft "com.mojang:minecraft:${project.minecraft_version}"
-
-              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
-
-              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
-          }
-
-          processResources {
-              inputs.property 'version', project.version
-
-              filesMatching('fabric.mod.json') {
-                  expand 'version': project.version
-              }
-          }
-
-          tasks.withType(JavaCompile).configureEach {
-              options.release = 21
-              options.encoding = 'UTF-8'
-          }
-
-          java {
-              sourceCompatibility = JavaVersion.VERSION_21
-              targetCompatibility = JavaVersion.VERSION_21
-
-              withSourcesJar()
-          }
-          EOF
-
-          echo "Fabric Gradle project generated."
-
-      - name: Remap sources intermediary -> yarn
-        working-directory: work
-        shell: bash
-        run: |
-          set -euo pipefail
           curl -fsSL -o yarn.jar "https://maven.fabricmc.net/net/fabricmc/yarn/1.20.6+build.3/yarn-1.20.6+build.3-v2.jar"
-          cat > remap.py <<'PYEOF'
-          import re, zipfile, pathlib
-          z = zipfile.ZipFile('yarn.jar')
-          lines = z.read('mappings/mappings.tiny').decode().splitlines()
-          tokmap = {}
-          mem = {}
-          for l in lines[1:]:
-              if l.startswith('c\t'):
-                  p = l.split('\t')
-                  inter = p[1]
-                  named = p[2] if len(p) > 2 and p[2] else inter
-                  tokmap[re.split(r'[/$]', inter)[-1]] = named
-              elif l.startswith('\t') and not l.startswith('\t\t'):
-                  p = l.split('\t')
-                  if len(p) >= 5 and p[1] in ('m', 'f') and p[4]:
-                      mem[p[3]] = p[4]
-          fqn = re.compile(r'net\.minecraft\.(class_\d+)((?:\.class_\d+)*)')
-          def fq(m):
-              last = m.group(2).split('.')[-1] if m.group(2) else m.group(1)
-              n = tokmap.get(last)
-              return n.replace('/', '.').replace('$', '.') if n else m.group(0)
-          bare = re.compile(r'\bclass_\d+\b')
-          def bn(m):
-              n = tokmap.get(m.group(0))
-              return re.split(r'[/$]', n)[-1] if n else m.group(0)
-          memre = re.compile(r'\b(?:method|field)_\d+\b')
-          cnt = 0
-          for f in pathlib.Path('src/main/java').rglob('*.java'):
-              t = f.read_text(encoding='utf-8')
-              t = fqn.sub(fq, t)
-              t = bare.sub(bn, t)
-              t = memre.sub(lambda m: mem.get(m.group(0), m.group(0)), t)
-              f.write_text(t, encoding='utf-8')
-              cnt += 1
-          print('remapped files:', cnt)
-          PYEOF
-          python3 remap.py
-          rm -f remap.py yarn.jar
-          echo "Leftover intermediary names:"
+          python3 remap.py yarn.jar
           grep -rhoE "\b(class|method|field)_[0-9]+" src/main/java | sort -u | head -50 || true
 
-      - name: Build mod
-        working-directory: work
-        run: |
-          gradle clean build --no-daemon
+      - name: Build
+        working-directory: ${{ env.PROJ }}
+        run: gradle build --no-daemon
 
-      - name: Verify JAR
-        shell: bash
-        run: |
-          set -e
-
-          echo "Generated JAR files:"
-
-          find work/build/libs -maxdepth 1 -type f -name '*.jar'
-
-          if ! find work/build/libs -maxdepth 1 \
-            -type f -name '*.jar' ! -name '*-sources.jar' \
-            | grep -q .; then
-            echo "ERROR: No mod JAR generated!"
-            exit 1
-          fi
-
-      - name: Upload mod JAR
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Tactical-Arms-1.5.2
-          path: work/build/libs/*.jar
-          if-no-files-found: error
-          retention-days: 30
+          name: tacticalarms-mod
+          path: ${{ env.PROJ }}/build/libs/*.jar
