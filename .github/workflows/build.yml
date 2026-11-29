@@ -116,6 +116,7 @@ jobs:
 
           minecraft_version=1.20.6
           loader_version=0.16.0
+          yarn_mappings=1.20.6+build.3
           fabric_version=0.97.8+1.20.6
           EOF
 
@@ -141,8 +142,7 @@ jobs:
           dependencies {
               minecraft "com.mojang:minecraft:${project.minecraft_version}"
 
-              // Kaynaklar intermediary isimlerle (class_1234) yazilmis
-              mappings "net.fabricmc:intermediary:${project.minecraft_version}:v2"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
 
               modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
@@ -172,18 +172,52 @@ jobs:
 
           echo "Fabric Gradle project generated."
 
-      - name: Fix mixin targets (yarn -> intermediary)
+      - name: Remap sources intermediary -> yarn
         working-directory: work
         shell: bash
         run: |
           set -euo pipefail
-          M=src/main/java/com/tacticalarms
-          sed -i 's/method = "doAttack"/method = "method_1536"/; s/method = "handleBlockBreaking"/method = "method_1590"/' $M/client/mixin/MinecraftClientMixin.java
-          sed -i 's/method = "renderFirstPersonItem"/method = "method_3228"/' $M/client/mixin/HeldItemRendererMixin.java
-          sed -i 's/method = "getFov"/method = "method_3196"/' $M/client/mixin/GameRendererMixin.java
-          sed -i 's/method = "getArmPose"/method = "method_3927"/' $M/client/mixin/PlayerEntityRendererMixin.java
-          sed -i 's/method = "onPlayerCollision"/method = "method_5694"/' $M/mixin/ItemEntityMixin.java
-          grep -rn 'method = "' $M | grep -i mixin || true
+          curl -fsSL -o yarn.jar "https://maven.fabricmc.net/net/fabricmc/yarn/1.20.6+build.3/yarn-1.20.6+build.3-v2.jar"
+          cat > remap.py <<'PYEOF'
+          import re, zipfile, pathlib
+          z = zipfile.ZipFile('yarn.jar')
+          lines = z.read('mappings/mappings.tiny').decode().splitlines()
+          tokmap = {}
+          mem = {}
+          for l in lines[1:]:
+              if l.startswith('c\t'):
+                  p = l.split('\t')
+                  inter = p[1]
+                  named = p[2] if len(p) > 2 and p[2] else inter
+                  tokmap[re.split(r'[/$]', inter)[-1]] = named
+              elif l.startswith('\t') and not l.startswith('\t\t'):
+                  p = l.split('\t')
+                  if len(p) >= 5 and p[1] in ('m', 'f') and p[4]:
+                      mem[p[3]] = p[4]
+          fqn = re.compile(r'net\.minecraft\.(class_\d+)((?:\.class_\d+)*)')
+          def fq(m):
+              last = m.group(2).split('.')[-1] if m.group(2) else m.group(1)
+              n = tokmap.get(last)
+              return n.replace('/', '.').replace('$', '.') if n else m.group(0)
+          bare = re.compile(r'\bclass_\d+\b')
+          def bn(m):
+              n = tokmap.get(m.group(0))
+              return re.split(r'[/$]', n)[-1] if n else m.group(0)
+          memre = re.compile(r'\b(?:method|field)_\d+\b')
+          cnt = 0
+          for f in pathlib.Path('src/main/java').rglob('*.java'):
+              t = f.read_text(encoding='utf-8')
+              t = fqn.sub(fq, t)
+              t = bare.sub(bn, t)
+              t = memre.sub(lambda m: mem.get(m.group(0), m.group(0)), t)
+              f.write_text(t, encoding='utf-8')
+              cnt += 1
+          print('remapped files:', cnt)
+          PYEOF
+          python3 remap.py
+          rm -f remap.py yarn.jar
+          echo "Leftover intermediary names:"
+          grep -rhoE "\b(class|method|field)_[0-9]+" src/main/java | sort -u | head -50 || true
 
       - name: Build mod
         working-directory: work
