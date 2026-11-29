@@ -1,4 +1,4 @@
-name: build
+name: Build
 
 on:
   push:
@@ -37,7 +37,6 @@ jobs:
           rm -rf work && mkdir work
           unzip -q "$ZIP" -d work
           rm -rf work/__MACOSX
-          # zip with a single top-level folder: move its contents up
           if [ "$(find work -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] && [ -d "$(find work -mindepth 1 -maxdepth 1)" ]; then
             DIR=$(find work -mindepth 1 -maxdepth 1)
             shopt -s dotglob
@@ -55,7 +54,6 @@ jobs:
             exit 0
           fi
 
-          # source layout
           mkdir -p src/main/java src/main/resources
           mv com src/main/java/
           for f in assets data fabric.mod.json *.mixins.json; do
@@ -79,9 +77,9 @@ jobs:
           minecraft_version=1.20.6
           loader_version=0.15.11
           fabric_version=0.97.8+1.20.6
+          yarn_mappings=1.20.6+build.2
           EOF
 
-          # The sources use intermediary names (class_1792, method_7909...), so build against intermediary.
           cat > build.gradle <<'EOF'
           plugins {
               id 'fabric-loom' version '1.6-SNAPSHOT'
@@ -93,7 +91,7 @@ jobs:
 
           dependencies {
               minecraft "com.mojang:minecraft:${project.minecraft_version}"
-              mappings "net.fabricmc:intermediary:${project.minecraft_version}:v2"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
               modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
               modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
           }
@@ -105,15 +103,6 @@ jobs:
               targetCompatibility = JavaVersion.VERSION_21
           }
           EOF
-
-          # Mixin targets / shadow fields: yarn names in the source -> intermediary names
-          J=src/main/java/com/tacticalarms
-          sed -i 's/"getFov"/"method_3196"/'                       $J/client/mixin/GameRendererMixin.java
-          sed -i 's/"renderFirstPersonItem"/"method_3228"/'        $J/client/mixin/HeldItemRendererMixin.java
-          sed -i 's/"doAttack"/"method_1536"/; s/"handleBlockBreaking"/"method_1590"/' $J/client/mixin/MinecraftClientMixin.java
-          sed -i 's/\bplayer\b/field_1724/g'                       $J/client/mixin/MinecraftClientMixin.java
-          sed -i 's/"getArmPose"/"method_4210"/'                   $J/client/mixin/PlayerEntityRendererMixin.java
-          sed -i 's/"onPlayerCollision"/"method_5694"/'            $J/mixin/ItemEntityMixin.java
 
       - name: Build
         working-directory: work
