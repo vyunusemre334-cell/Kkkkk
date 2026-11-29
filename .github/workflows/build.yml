@@ -1,42 +1,34 @@
-name: Build Minecraft Mod
+name: build
 
 on:
   push:
     branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
+          distribution: temurin
+          java-version: 21
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.8'
+          gradle-version: 8.8
 
-      - name: Build with Gradle
-        run: ./gradlew build
+      - name: Build
+        run: gradle build --no-daemon
 
-      - name: Upload built mod JAR
+      - name: Upload jar
         uses: actions/upload-artifact@v4
         with:
-          name: tacticalarms-1.20.6
-          path: |
-            build/libs/*.jar
-            !build/libs/*-sources.jar
-            !build/libs/*-dev.jar
+          name: tacticalarms
+          path: build/libs/*.jar
